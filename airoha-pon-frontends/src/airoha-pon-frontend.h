@@ -67,6 +67,11 @@ enum airoha_pon_frontend_diagnostics_valid {
 	AIROHA_PON_FRONTEND_DIAG_TX_BIAS = BIT(2),
 	AIROHA_PON_FRONTEND_DIAG_TX_POWER = BIT(3),
 	AIROHA_PON_FRONTEND_DIAG_RX_POWER = BIT(4),
+	AIROHA_PON_FRONTEND_DIAG_ALARM_FLAGS = BIT(5),
+	AIROHA_PON_FRONTEND_DIAG_WARNING_FLAGS = BIT(6),
+	AIROHA_PON_FRONTEND_DIAG_BOB_A0_VALID = BIT(7),
+	AIROHA_PON_FRONTEND_DIAG_BOB_A2_VALID = BIT(8),
+	AIROHA_PON_FRONTEND_DIAG_BOB_SELECTED = BIT(9),
 };
 
 /**
@@ -77,9 +82,20 @@ enum airoha_pon_frontend_diagnostics_valid {
  * @tx_bias: TX bias current in 2 uA units
  * @tx_power: TX optical power in 0.1 uW units
  * @rx_power: RX optical power in 0.1 uW units
+ * @alarm_flags: Raw little-endian SFF-8472 alarm flag word
+ * @warning_flags: Raw little-endian SFF-8472 warning flag word
+ * @bob_a0_valid: EN7572 A0 BOB calibration profile passed validation
+ * @bob_a2_valid: EN7572 A2 BOB calibration profile passed validation
+ * @selected_bob_profile: 0=unknown, 1=A0, 2=A2; BOB calibration, not SFF EEPROM
  * @calibration: Device calibration state
  * @tx_gate_enabled: Burst-enable signal is controlled by the PON MAC
  */
+enum airoha_pon_frontend_bob_profile {
+	AIROHA_PON_FRONTEND_BOB_PROFILE_UNKNOWN,
+	AIROHA_PON_FRONTEND_BOB_PROFILE_A0,
+	AIROHA_PON_FRONTEND_BOB_PROFILE_A2,
+};
+
 struct airoha_pon_frontend_diagnostics {
 	u32 valid;
 	s16 temperature;
@@ -87,6 +103,11 @@ struct airoha_pon_frontend_diagnostics {
 	u16 tx_bias;
 	u16 tx_power;
 	u16 rx_power;
+	u16 alarm_flags;
+	u16 warning_flags;
+	bool bob_a0_valid;
+	bool bob_a2_valid;
+	u8 selected_bob_profile;
 	enum airoha_pon_frontend_calibration_state calibration;
 	bool tx_gate_enabled;
 };

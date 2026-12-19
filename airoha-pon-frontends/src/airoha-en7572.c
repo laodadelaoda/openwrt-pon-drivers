@@ -131,7 +131,7 @@ struct en7572 {
 	bool bob_a0_valid;
 	bool bob_a2_valid;
 	bool prepared;
-	enum airoha_pon_frontend_mode prepared_mode;
+	int selected_bob_base;
 	bool tx_gate_enabled;
 	/* Post-enable captures that show how the TX path evolves after a burst. */
 	struct delayed_work sample_work;
@@ -174,23 +174,6 @@ static bool en7572_bob_table_valid(const u8 *table)
 	}
 
 	return has_nonzero && has_non_ff;
-}
-
-static void en7572_apply_tx_ddmi_fallback(struct device *dev, struct en7572 *en)
-{
-	u8 *a0 = en->bob + EN7572_BOB_A0_BASE;
-	const u8 *a2 = en->bob + EN7572_BOB_A2_BASE;
-	u32 a0_tssi = get_unaligned_le32(a0 + EN7572_BOB_TSSI_CAL_1);
-	u32 a2_tssi = get_unaligned_le32(a2 + EN7572_BOB_TSSI_CAL_1);
-
-	/* Keep both wavelength profiles on the same TX DDMI code when A0 is empty. */
-	if (a0_tssi != U32_MAX)
-		return;
-
-	memcpy(a0 + EN7572_BOB_TSSI_CAL_1, a2 + EN7572_BOB_TSSI_CAL_1,
-	       sizeof(a0_tssi));
-	dev_warn(dev, "BOB A0 TX DDMI is erased; copied 4 bytes from A2%s\n",
-	         a2_tssi == U32_MAX ? " (A2 source is also erased)" : "");
 }
 
 /* EN7572 reads use a big-endian 16-bit subaddress and repeated start. */
@@ -432,20 +415,16 @@ validate:
 	en->bob_a2_valid = en7572_bob_table_valid(en->bob + EN7572_BOB_A2_BASE);
 
 	if (!en->bob_a0_valid)
-		dev_warn(
-			dev,
-			"BOB A0 calibration area is empty; XE/XES will use erased/default register codes\n");
+		dev_warn(dev,
+		         "BOB A0 calibration area is invalid; checking A2 fallback\n");
 	if (!en->bob_a2_valid)
-		dev_warn(
-			dev,
-			"BOB A2 calibration area is empty; XG/XGS will use erased/default register codes\n");
-
-	en7572_apply_tx_ddmi_fallback(dev, en);
+		dev_warn(dev,
+		         "BOB A2 calibration area is invalid; checking A0 fallback\n");
 
 	dev_info(dev, "BOB %s: A0=%s A2=%s\n",
 	         loaded ? "loaded from NVMEM" : "using erased fallback",
-	         en->bob_a0_valid ? "valid" : "empty",
-	         en->bob_a2_valid ? "valid" : "empty");
+	         en->bob_a0_valid ? "valid" : "invalid",
+	         en->bob_a2_valid ? "valid" : "invalid");
 
 	return 0;
 }
@@ -857,41 +836,57 @@ static int en7572_start_md32(struct en7572 *en, const char *why)
 	return 0;
 }
 
-static int en7572_bob_base(enum airoha_pon_frontend_mode mode)
+static int en7572_bob_base(struct en7572 *en,
+                            enum airoha_pon_frontend_mode mode)
 {
+	int preferred;
+
 	switch (mode) {
 	case AIROHA_PON_FRONTEND_MODE_GPON:
 	case AIROHA_PON_FRONTEND_MODE_XGPON:
 	case AIROHA_PON_FRONTEND_MODE_XGSPON:
 	case AIROHA_PON_FRONTEND_MODE_EPON_1G:
-		/*
-		 * AdaptivePon(0) selects the A2 startup profile for GPON and 1G EPON.
-		 * XG/XGS and 10G EPON select their profiles explicitly.
-		 */
-		return EN7572_BOB_A2_BASE;
+		preferred = EN7572_BOB_A2_BASE;
+		break;
 	case AIROHA_PON_FRONTEND_MODE_EPON_10G_1G:
 	case AIROHA_PON_FRONTEND_MODE_EPON_10G_10G:
-		return EN7572_BOB_A0_BASE;
+		preferred = EN7572_BOB_A0_BASE;
+		break;
 	default:
 		return -EOPNOTSUPP;
 	}
+
+	/* Keep the protocol's preferred profile, but use the only valid BOB. */
+	if (preferred == EN7572_BOB_A0_BASE) {
+		if (en->bob_a0_valid)
+			return EN7572_BOB_A0_BASE;
+		if (en->bob_a2_valid)
+			return EN7572_BOB_A2_BASE;
+	} else {
+		if (en->bob_a2_valid)
+			return EN7572_BOB_A2_BASE;
+		if (en->bob_a0_valid)
+			return EN7572_BOB_A0_BASE;
+	}
+
+	return -ENODATA;
 }
 
 static const char *en7572_mode_name(enum airoha_pon_frontend_mode mode)
 {
 	switch (mode) {
 	case AIROHA_PON_FRONTEND_MODE_GPON:
-		return "gpon-a2";
+		return "gpon";
 	case AIROHA_PON_FRONTEND_MODE_XGPON:
-		return "xgpon-a2";
+		return "xgpon";
 	case AIROHA_PON_FRONTEND_MODE_XGSPON:
-		return "xgspon-a2";
+		return "xgspon";
 	case AIROHA_PON_FRONTEND_MODE_EPON_1G:
-		return "epon-1g-a2";
+		return "epon-1g";
 	case AIROHA_PON_FRONTEND_MODE_EPON_10G_1G:
-		return "epon-10g-1g-a0";
+		return "epon-10g-1g";
 	case AIROHA_PON_FRONTEND_MODE_EPON_10G_10G:
-		return "epon-10g-10g-a0";
+		return "epon-10g-10g";
 	default:
 		return "unsupported";
 	}
@@ -908,75 +903,78 @@ static int en7572_prepare(struct airoha_pon_frontend *frontend,
 	u32 tia;
 	int ret;
 
-	base = en7572_bob_base(mode);
-	if (base < 0)
-		return base;
-
-	/*
-	 * AdaptivePon() truncates erased bytes to each register's field width.
-	 * PON MAC retains control of burst timing with these default codes.
-	 */
-	if ((base == EN7572_BOB_A0_BASE && !en->bob_a0_valid) ||
-	    (base == EN7572_BOB_A2_BASE && !en->bob_a2_valid))
-		dev_warn(
-			&en->program->dev,
-			"preparing %s with an empty BOB table using stock-compatible register codes\n",
-			en7572_mode_name(mode));
-
 	mutex_lock(&en->lock);
 	en->prepared = false;
+	en->selected_bob_base = -EINVAL;
 	en->tx_gate_enabled = false;
 	WRITE_ONCE(en->tx_ready_state, false);
 	cancel_delayed_work(&en->ready_work);
+	if (en->tx_disable)
+		gpiod_set_value_cansleep(en->tx_disable, 1);
 
+	/* Close both TX gates before selecting or programming a calibration. */
 	ret = en7572_update_bits(en, EN7572_BEN_CTRL, EN7572_BEN_MODE_MASK,
 	                         EN7572_BEN_MODE_OFF);
 	if (ret)
 		goto out_unlock;
 
+	base = en7572_bob_base(en, mode);
+	if (base < 0) {
+		dev_err(&en->program->dev,
+		        "no valid BOB calibration profile for %s; keeping TX disabled\n",
+		        en7572_mode_name(mode));
+		ret = base;
+		goto out_unlock;
+	}
+
+	en->selected_bob_base = base;
+	dev_info(&en->program->dev, "using BOB A%d calibration for %s\n",
+	         en->selected_bob_base == EN7572_BOB_A0_BASE ? 0 : 2,
+	         en7572_mode_name(mode));
+
 	ret = en7572_update_bits(
 		en, EN7572_DCL_CTRL_2, GENMASK(27, 16),
 		FIELD_PREP(GENMASK(27, 16),
-	                   en7572_bob_u16(en, base, EN7572_BOB_IMOD_CAL)));
+	                   en7572_bob_u16(en, en->selected_bob_base, EN7572_BOB_IMOD_CAL)));
 	if (ret)
 		goto out_unlock;
 
 	ret = en7572_update_bits(
 		en, EN7572_DCL_CTRL_2, GENMASK(12, 0),
 		FIELD_PREP(GENMASK(12, 0),
-	                   en7572_bob_u16(en, base, EN7572_BOB_IAV_CAL)));
+	                   en7572_bob_u16(en, en->selected_bob_base, EN7572_BOB_IAV_CAL)));
 	if (ret)
 		goto out_unlock;
 
 	ret = en7572_update_bits(
 		en, EN7572_APC_ANA_VMON_SEL, GENMASK(15, 8),
 		FIELD_PREP(GENMASK(15, 8),
-	                   en7572_bob_u8(en, base, EN7572_BOB_APC_CAL)));
+	                   en7572_bob_u8(en, en->selected_bob_base, EN7572_BOB_APC_CAL)));
 	if (ret)
 		goto out_unlock;
 
 	ret = en7572_update_bits(
 		en, EN7572_RESERVE_TIA, BIT(0),
-		en7572_bob_u8(en, base, EN7572_BOB_TIA_CUR) ? BIT(0) : 0);
+		en7572_bob_u8(en, en->selected_bob_base, EN7572_BOB_TIA_CUR) ? BIT(0) : 0);
 	if (ret)
 		goto out_unlock;
 
 	ret = en7572_update_bits(
 		en, EN7572_IMPD_SINK, GENMASK(15, 8),
 		FIELD_PREP(GENMASK(15, 8),
-	                   en7572_bob_u8(en, base, EN7572_BOB_ERC_CDAC)));
+	                   en7572_bob_u8(en, en->selected_bob_base, EN7572_BOB_ERC_CDAC)));
 	if (ret)
 		goto out_unlock;
 
 	ret = en7572_update_bits(
 		en, EN7572_IMPD_SINK, GENMASK(27, 16),
 		FIELD_PREP(GENMASK(27, 16),
-	                   en7572_bob_u16(en, base, EN7572_BOB_ERC_DAC)));
+	                   en7572_bob_u16(en, en->selected_bob_base, EN7572_BOB_ERC_DAC)));
 	if (ret)
 		goto out_unlock;
 
-	tia = (en7572_bob_u8(en, base, EN7572_BOB_TIA_BW) << 3) |
-	      en7572_bob_u8(en, base, EN7572_BOB_TIA_GAIN);
+	tia = (en7572_bob_u8(en, en->selected_bob_base, EN7572_BOB_TIA_BW) << 3) |
+	      en7572_bob_u8(en, en->selected_bob_base, EN7572_BOB_TIA_GAIN);
 	ret = en7572_update_bits(en, EN7572_RESERVE_TIA, GENMASK(13, 8),
 	                         FIELD_PREP(GENMASK(13, 8), tia));
 	if (ret)
@@ -985,19 +983,19 @@ static int en7572_prepare(struct airoha_pon_frontend *frontend,
 	ret = en7572_update_bits(
 		en, EN7572_REP_PH_CAP_SEL, GENMASK(18, 16),
 		FIELD_PREP(GENMASK(18, 16),
-	                   en7572_bob_u8(en, base, EN7572_BOB_PGA_GAIN)));
+	                   en7572_bob_u8(en, en->selected_bob_base, EN7572_BOB_PGA_GAIN)));
 	if (ret)
 		goto out_unlock;
 
 	ret = en7572_update_bits(
 		en, EN7572_REP_PH_CAP_SEL, GENMASK(6, 5),
 		FIELD_PREP(GENMASK(6, 5),
-	                   en7572_bob_u8(en, base, EN7572_BOB_PGA_CAP)));
+	                   en7572_bob_u8(en, en->selected_bob_base, EN7572_BOB_PGA_CAP)));
 	if (ret)
 		goto out_unlock;
 
 	ret = en7572_write(en->runtime, EN7572_BOB_TSSI_CAL_1,
-	                   en->bob + base + EN7572_BOB_TSSI_CAL_1, sizeof(u32));
+	                   en->bob + en->selected_bob_base + EN7572_BOB_TSSI_CAL_1, sizeof(u32));
 	if (ret)
 		goto out_unlock;
 
@@ -1006,7 +1004,6 @@ static int en7572_prepare(struct airoha_pon_frontend *frontend,
 	if (!ret)
 		ret = en7572_update_bits(en, EN7572_LOOP_CTRL, BIT(0), BIT(0));
 	if (!ret) {
-		en->prepared_mode = mode;
 		en->prepared = true;
 	}
 
@@ -1046,7 +1043,7 @@ en7572_get_diagnostics(struct airoha_pon_frontend *frontend,
                        struct airoha_pon_frontend_diagnostics *diagnostics)
 {
 	struct en7572 *en = airoha_pon_frontend_priv(frontend);
-	u16 temperature;
+	u16 temperature, alarm_flags, warning_flags;
 	int bob_base;
 	int ret;
 
@@ -1074,11 +1071,9 @@ en7572_get_diagnostics(struct airoha_pon_frontend *frontend,
 		                     AIROHA_PON_FRONTEND_DIAG_TX_POWER |
 		                     AIROHA_PON_FRONTEND_DIAG_RX_POWER;
 		diagnostics->tx_gate_enabled = en->tx_gate_enabled;
-		bob_base = en->prepared ? en7572_bob_base(en->prepared_mode) :
-		                          -EINVAL;
+		bob_base = en->prepared ? en->selected_bob_base : -EINVAL;
 		if ((bob_base == EN7572_BOB_A0_BASE && en->bob_a0_valid) ||
-		    (bob_base == EN7572_BOB_A2_BASE && en->bob_a2_valid) ||
-		    (bob_base < 0 && en->bob_a0_valid && en->bob_a2_valid))
+		    (bob_base == EN7572_BOB_A2_BASE && en->bob_a2_valid))
 			diagnostics->calibration =
 				AIROHA_PON_FRONTEND_CALIBRATION_READY;
 		else if (bob_base >= 0 ||
@@ -1088,6 +1083,38 @@ en7572_get_diagnostics(struct airoha_pon_frontend *frontend,
 		else
 			diagnostics->calibration =
 				AIROHA_PON_FRONTEND_CALIBRATION_UNKNOWN;
+	}
+
+	/*
+	 * Publish the independent BOB calibration status even when a DDMI read
+	 * fails. These are EN7572 calibration slots, not optical-module EEPROM pages.
+	 */
+	diagnostics->bob_a0_valid = en->bob_a0_valid;
+	diagnostics->bob_a2_valid = en->bob_a2_valid;
+	if (en->prepared && en->selected_bob_base == EN7572_BOB_A0_BASE)
+		diagnostics->selected_bob_profile = AIROHA_PON_FRONTEND_BOB_PROFILE_A0;
+	else if (en->prepared && en->selected_bob_base == EN7572_BOB_A2_BASE)
+		diagnostics->selected_bob_profile = AIROHA_PON_FRONTEND_BOB_PROFILE_A2;
+	else
+		diagnostics->selected_bob_profile = AIROHA_PON_FRONTEND_BOB_PROFILE_UNKNOWN;
+	diagnostics->valid |= AIROHA_PON_FRONTEND_DIAG_BOB_A0_VALID |
+	                     AIROHA_PON_FRONTEND_DIAG_BOB_A2_VALID |
+	                     AIROHA_PON_FRONTEND_DIAG_BOB_SELECTED;
+
+	/*
+	 * Read the raw flag words only after the DDMI snapshot succeeds. A
+	 * transient flag-register error must not discard valid optical telemetry.
+	 */
+	if (!ret) {
+		if (!en7572_read_u16(en->runtime, EN7572_ALARM_REG, &alarm_flags)) {
+			diagnostics->alarm_flags = alarm_flags;
+			diagnostics->valid |= AIROHA_PON_FRONTEND_DIAG_ALARM_FLAGS;
+		}
+		if (!en7572_read_u16(en->runtime, EN7572_WARNING_REG,
+		                     &warning_flags)) {
+			diagnostics->warning_flags = warning_flags;
+			diagnostics->valid |= AIROHA_PON_FRONTEND_DIAG_WARNING_FLAGS;
+		}
 	}
 	mutex_unlock(&en->lock);
 

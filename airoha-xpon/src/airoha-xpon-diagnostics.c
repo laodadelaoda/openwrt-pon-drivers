@@ -211,6 +211,26 @@ int airoha_xpon_put_status(struct sk_buff *reply, struct airoha_xpon *xpon)
 	     (optics.valid & AIROHA_PON_FRONTEND_DIAG_RX_POWER)) &&
 	    nla_put_u32(reply, XPON_FRONTEND_RX_POWER_8472, optics.rx_power))
 		goto out;
+	if ((!optics_error &&
+	     (optics.valid & AIROHA_PON_FRONTEND_DIAG_ALARM_FLAGS)) &&
+	    nla_put_u32(reply, XPON_FRONTEND_ALARM_FLAGS_8472,
+	                optics.alarm_flags))
+		goto out;
+	if ((!optics_error &&
+	     (optics.valid & AIROHA_PON_FRONTEND_DIAG_WARNING_FLAGS)) &&
+	    nla_put_u32(reply, XPON_FRONTEND_WARNING_FLAGS_8472,
+	                optics.warning_flags))
+		goto out;
+	if ((optics.valid & AIROHA_PON_FRONTEND_DIAG_BOB_A0_VALID) &&
+	    nla_put_u8(reply, XPON_FRONTEND_BOB_A0_VALID, optics.bob_a0_valid))
+		goto out;
+	if ((optics.valid & AIROHA_PON_FRONTEND_DIAG_BOB_A2_VALID) &&
+	    nla_put_u8(reply, XPON_FRONTEND_BOB_A2_VALID, optics.bob_a2_valid))
+		goto out;
+	if ((optics.valid & AIROHA_PON_FRONTEND_DIAG_BOB_SELECTED) &&
+	    nla_put_u8(reply, XPON_FRONTEND_BOB_SELECTED_PROFILE,
+	               optics.selected_bob_profile))
+		goto out;
 	nla_nest_end(reply, group);
 
 	group = nla_nest_start(reply, AIROHA_XPON_ATTR_REGISTRATION);
@@ -402,6 +422,19 @@ static int pon_frontend_debug_show(struct seq_file *m, void *unused)
 		if (diagnostics.valid & AIROHA_PON_FRONTEND_DIAG_RX_POWER)
 			seq_printf(m, "rx_power_8472: 0x%04x\n",
 			           diagnostics.rx_power);
+		if (diagnostics.valid & AIROHA_PON_FRONTEND_DIAG_ALARM_FLAGS)
+			seq_printf(m, "alarm_flags_8472: 0x%04x\n",
+			           diagnostics.alarm_flags);
+		if (diagnostics.valid & AIROHA_PON_FRONTEND_DIAG_WARNING_FLAGS)
+			seq_printf(m, "warning_flags_8472: 0x%04x\n",
+			           diagnostics.warning_flags);
+		if (diagnostics.valid & AIROHA_PON_FRONTEND_DIAG_BOB_A0_VALID)
+			seq_printf(m, "bob_a0_valid: %u\n", diagnostics.bob_a0_valid);
+		if (diagnostics.valid & AIROHA_PON_FRONTEND_DIAG_BOB_A2_VALID)
+			seq_printf(m, "bob_a2_valid: %u\n", diagnostics.bob_a2_valid);
+		if (diagnostics.valid & AIROHA_PON_FRONTEND_DIAG_BOB_SELECTED)
+			seq_printf(m, "bob_selected_profile: %u\n",
+			           diagnostics.selected_bob_profile);
 	}
 	return 0;
 }
