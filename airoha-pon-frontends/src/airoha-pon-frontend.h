@@ -74,6 +74,12 @@ enum airoha_pon_frontend_diagnostics_valid {
 	AIROHA_PON_FRONTEND_DIAG_BOB_SELECTED = BIT(9),
 };
 
+enum airoha_pon_frontend_bob_profile {
+	AIROHA_PON_FRONTEND_BOB_PROFILE_UNKNOWN,
+	AIROHA_PON_FRONTEND_BOB_PROFILE_A0,
+	AIROHA_PON_FRONTEND_BOB_PROFILE_A2,
+};
+
 /**
  * struct airoha_pon_frontend_diagnostics - SFF-8472-style telemetry
  * @valid: AIROHA_PON_FRONTEND_DIAG_* validity bits
@@ -90,12 +96,6 @@ enum airoha_pon_frontend_diagnostics_valid {
  * @calibration: Device calibration state
  * @tx_gate_enabled: Burst-enable signal is controlled by the PON MAC
  */
-enum airoha_pon_frontend_bob_profile {
-	AIROHA_PON_FRONTEND_BOB_PROFILE_UNKNOWN,
-	AIROHA_PON_FRONTEND_BOB_PROFILE_A0,
-	AIROHA_PON_FRONTEND_BOB_PROFILE_A2,
-};
-
 struct airoha_pon_frontend_diagnostics {
 	u32 valid;
 	s16 temperature;
@@ -107,7 +107,7 @@ struct airoha_pon_frontend_diagnostics {
 	u16 warning_flags;
 	bool bob_a0_valid;
 	bool bob_a2_valid;
-	u8 selected_bob_profile;
+	enum airoha_pon_frontend_bob_profile selected_bob_profile;
 	enum airoha_pon_frontend_calibration_state calibration;
 	bool tx_gate_enabled;
 };
