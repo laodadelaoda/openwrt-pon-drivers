@@ -1,0 +1,41 @@
+name: PON driver source checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pon-driver-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source-checks:
+    name: Host-side production source tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out driver sources
+        uses: actions/checkout@v4
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3
+
+      - name: Check whitespace and patch integrity
+        run: git diff --check
+
+      - name: Validate recovery test harness
+        run: |
+          sh -n tests/pon-recovery/build.sh
+          python3 tests/test_pon_recovery.py --source . -v
+
+      - name: Validate XGS-PON PLOAM helpers
+        run: python3 tests/test_xgspon_ploam.py --source . -v
+
+      - name: Validate Python test syntax
+        run: python3 -m py_compile tests/test_pon_recovery.py tests/test_xgspon_ploam.py
